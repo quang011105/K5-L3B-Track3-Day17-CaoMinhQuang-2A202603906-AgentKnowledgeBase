@@ -21,10 +21,11 @@ from . import config, llm
 RESULTS = config.OUT / "bench_results.jsonl"
 REPORT = config.OUT / "benchmark.md"
 ABSTAIN = "the documentation does not cover this"
+JUDGE_TOKENS = 4096         # room for reasoning models to think before the JSON verdict
 
 
 def _systems() -> dict:
-    from . import agentic_rag, compile_wiki, flat_rag, graph_rag
+    from . import agentic_rag, compile_wiki, flat_rag, global_summaries, graph_rag
     return {
         "closed_book": flat_rag.closed_book,
         "flat": flat_rag.answer,
@@ -32,6 +33,7 @@ def _systems() -> dict:
         "wiki": compile_wiki.answer,
         "graph": graph_rag.answer,
         "hybrid": lambda q: graph_rag.answer(q, hybrid=True),
+        "global": global_summaries.answer,          # bonus: community summaries (not in the default run)
     }
 
 
@@ -43,8 +45,10 @@ def load_questions() -> list[dict]:
 def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
-    # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
+    if not gold:
+        return None
+    have = set(pages or [])
+    return sum(g in have for g in gold) / len(gold)
 
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
@@ -64,8 +68,30 @@ def judge(q: dict, answer: str) -> dict:
     """LLM-as-judge on the strong tier. Returns {"score": float in {0, 0.5, 1}, "reason": str}.
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
-    # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    answer = answer or ""
+    if q.get("type") == "unanswerable" and ABSTAIN in answer.lower():
+        return {"score": 1.0, "reason": "correctly abstained (no LLM call)"}
+    expected = q.get("expected", "")
+    reference = "\n".join(f"- {e}" for e in expected) if isinstance(expected, list) else str(expected)
+    prompt = (f"Question: {q['question']}\nQuestion type: {q.get('type', '')}\n\n"
+              f"Reference answer (key facts):\n{reference}\n\n"
+              f"Answer to grade:\n{answer or '(empty answer)'}\n\nReply with the JSON object only.")
+    data = None
+    for attempt in range(2):          # reasoning models sometimes return "" -> retry once with twice the budget
+        raw = llm.chat(prompt, system=JUDGE_SYSTEM, tier="strong", max_tokens=JUDGE_TOKENS * (1 + attempt))
+        data = llm.parse_json(raw, default=None)
+        if isinstance(data, dict):
+            break
+    if not isinstance(data, dict):
+        return {"score": 0.0, "reason": "judge reply was not valid JSON"}
+    try:
+        s = float(data.get("score"))
+    except (TypeError, ValueError):
+        s = 0.0
+    if s != s:                        # NaN
+        s = 0.0
+    score = float(min((0.0, 0.5, 1.0), key=lambda a: abs(a - s)))
+    return {"score": score, "reason": str(data.get("reason") or "")}
 
 
 # --------------------------------------------------------------------------- run
@@ -153,7 +179,7 @@ def report() -> str:
     by_sys = defaultdict(list)
     for r in latest.values():
         by_sys[r["system"]].append(r)
-    order = [s for s in ["closed_book", "flat", "agentic", "wiki", "graph", "hybrid"] if s in by_sys]
+    order = [s for s in ["closed_book", "flat", "agentic", "wiki", "graph", "hybrid", "global"] if s in by_sys]
     types = sorted({r["type"] for r in latest.values()})
     lines = ["# Benchmark results", "",
              f"{len({r['id'] for r in latest.values()})} questions · generator = MODEL_STRONG "

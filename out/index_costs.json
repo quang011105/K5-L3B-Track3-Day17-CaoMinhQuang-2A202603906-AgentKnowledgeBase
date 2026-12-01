@@ -1,0 +1,77 @@
+{
+  "graph": {
+    "nodes": 908,
+    "edges": 3781,
+    "node_types": {
+      "Symbol": 266,
+      "Feature": 125,
+      "Option": 113,
+      "Page": 110,
+      "Value": 71,
+      "Method": 61,
+      "Component": 57,
+      "Event": 35,
+      "Library": 31,
+      "Mode": 17,
+      "Section": 11,
+      "Object": 11
+    },
+    "relations": {
+      "MENTIONED_IN": 990,
+      "RELATED": 784,
+      "MENTIONS": 434,
+      "LINKS_TO": 347,
+      "PART_OF": 299,
+      "MEMBER_OF": 256,
+      "CONFIGURED_BY": 197,
+      "IN_SECTION": 110,
+      "REQUIRES": 103,
+      "NEXT": 95,
+      "DEFAULT_IS": 74,
+      "IGNORES": 31,
+      "ALTERNATIVE_TO": 30,
+      "INCOMPATIBLE_WITH": 16,
+      "REPLACED_BY": 15
+    },
+    "calls": 143,
+    "input_tokens": 182743,
+    "output_tokens": 734887,
+    "llm_seconds": 7583.7,
+    "cost_usd": 0.0
+  },
+  "wiki": {
+    "pages": 110,
+    "topics": 22,
+    "duplicates": 16,
+    "conflict_lines": 11,
+    "calls": 267,
+    "input_tokens": 433665,
+    "output_tokens": 1344811,
+    "llm_seconds": 12066.3,
+    "cost_usd": 0.0,
+    "note": "sum of two measured builds: initial build (200 calls, 9/22 articles truncated) + repair build (67 calls, re-noted 12 empty pages, recompiled articles); see REPORT.md section 4",
+    "runs": {
+      "initial": {
+        "calls": 200,
+        "input_tokens": 288144,
+        "output_tokens": 933264,
+        "llm_seconds": 8385.0
+      },
+      "repair": {
+        "calls": 67,
+        "input_tokens": 145521,
+        "output_tokens": 411547,
+        "llm_seconds": 3681.3
+      }
+    }
+  },
+  "global": {
+    "communities": 14,
+    "resolution": 1.5,
+    "calls": 16,
+    "input_tokens": 44449,
+    "output_tokens": 75937,
+    "llm_seconds": 716.6,
+    "cost_usd": 0.0
+  }
+}

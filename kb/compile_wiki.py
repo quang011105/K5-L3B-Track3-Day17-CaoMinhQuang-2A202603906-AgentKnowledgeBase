@@ -79,6 +79,9 @@ Structure:
 - <topic ids>"""
 
 NOTES_FILE = config.OUT / "page_notes.json"
+NOTES_TOKENS = 4096         # reasoning models think before the JSON; a small cap returns ""
+COMPILE_TOKENS = 6000
+MAX_ATTEMPTS = 3            # budgets: x1, x2, x4
 
 
 # ------------------------------------------------------------------- 1. enrich
@@ -86,8 +89,31 @@ def page_notes(page: dict) -> dict:
     """Summary, topics (filtered to TOPICS, default ['examples'] for example pages else
     ['getting-started']) and facts (list of str) for one page. Use the fast tier.
     Send the page as 'Title / slug / section / markdown (first ~6000 chars)' plus the topic list."""
-    # Part 4 — TODO: prompt the fast model with NOTES_SYSTEM, parse JSON, validate topics
-    raise NotImplementedError("TODO(Part 4): prompt the fast model with NOTES_SYSTEM, parse JSON, validate topics")
+    topic_list = "\n".join(f"- {t}: {d}" for t, d in TOPICS.items())
+    prompt = (f"Topic ids:\n{topic_list}\n\n"
+              f"Title: {page['title']}\nSlug: {page['slug']}\nSection: {page.get('section', '')}\n\n"
+              f"Markdown:\n{page['markdown'][:6000]}")
+    data = None
+    for attempt in range(MAX_ATTEMPTS):   # reasoning models sometimes return "" -> retry, doubling the budget
+        raw = llm.chat(prompt, system=NOTES_SYSTEM, tier="fast", max_tokens=NOTES_TOKENS * 2 ** attempt)
+        data = llm.parse_json(raw, default=None)
+        if isinstance(data, dict):
+            break
+    if not isinstance(data, dict):
+        data = {}
+
+    topics = data.get("topics") or []
+    if isinstance(topics, str):
+        topics = [topics]
+    topics = list(dict.fromkeys(str(t).strip().lower() for t in topics if str(t).strip().lower() in TOPICS))[:3]
+    if not topics:
+        topics = ["examples"] if page.get("section") == "examples" else ["getting-started"]
+    facts = data.get("facts") or []
+    if isinstance(facts, str):
+        facts = [facts]
+    facts = [str(f).strip() for f in facts if str(f).strip()][:10]
+    summary = str(data.get("summary") or page["title"]).strip()
+    return {"summary": summary, "topics": topics, "facts": facts}
 
 
 def enrich(pages: list[dict]) -> dict[str, dict]:
@@ -115,8 +141,28 @@ def find_near_duplicates(pages: list[dict], threshold: float = 0.5) -> dict[str,
     (so timeline-js-* wins over timeline-react-*). Compare only pages from different sections
     to keep it fast. Never map a canonical page to something else.
     """
-    # Part 4 — TODO: pairwise Jaccard on shingles across sections
-    raise NotImplementedError("TODO(Part 4): pairwise Jaccard on shingles across sections")
+    sh = {p["slug"]: shingles(p["markdown"]) for p in pages}
+    section = {p["slug"]: p.get("section", "") for p in pages}
+    slugs = sorted(sh)
+    best: dict[str, tuple[float, str]] = {}           # dup -> (jaccard, canonical)
+    for i, a in enumerate(slugs):
+        for b in slugs[i + 1:]:                       # a < b, so a is the canonical one
+            if section[a] == section[b] or not sh[a] or not sh[b]:
+                continue
+            jac = len(sh[a] & sh[b]) / len(sh[a] | sh[b])
+            if jac >= threshold and jac > best.get(b, (0.0, ""))[0]:
+                best[b] = (jac, a)
+    dup = {d: c for d, (_, c) in best.items()}
+    # resolve chains so a canonical page is never itself mapped to something else
+    out = {}
+    for d, c in dup.items():
+        seen = {d}
+        while c in dup and c not in seen:
+            seen.add(c)
+            c = dup[c]
+        if c != d:
+            out[d] = c
+    return out
 
 
 # ------------------------------------------------------------------ 3. compile
@@ -127,8 +173,30 @@ def compile_topic(topic: str, member_facts: list[tuple[str, str]], related_facts
     member_facts / related_facts: [(slug, fact)]. Related facts come from pages NOT tagged with this
     topic; they are what lets the compiler notice cross-page conflicts. duplicates: [(dup, canonical)].
     """
-    # Part 4 — TODO: format the facts by source, call the strong model
-    raise NotImplementedError("TODO(Part 4): format the facts by source, call the strong model")
+    def by_source(facts: list[tuple[str, str]]) -> str:
+        return "\n".join(f"[{slug}] {fact}" for slug, fact in facts) or "(none)"
+
+    dup_lines = "\n".join(f"- {d} is a near-duplicate of {c} (same content, cite {c})" for d, c in duplicates)
+    prompt = (f"Topic id: {topic}\nTopic scope: {TOPICS.get(topic, topic)}\n\n"
+              f"Facts from pages tagged with this topic:\n{by_source(member_facts)}\n\n"
+              f"Related facts from OTHER pages (check them against the facts above for conflicts):\n"
+              f"{by_source(related_facts)}\n\n"
+              + (f"Near-duplicate pages:\n{dup_lines}\n\n" if dup_lines else "")
+              + "Write the article now.")
+    best = ""
+    for attempt in range(MAX_ATTEMPTS):
+        # A reasoning model can spend the budget thinking and return nothing, or run out mid-article
+        # (no "Related topics" section yet, so the Conflicts section may be missing): retry, doubling it.
+        text = llm.chat(prompt, system=COMPILE_SYSTEM, tier="strong", max_tokens=COMPILE_TOKENS * 2 ** attempt).strip()
+        if _complete(text):
+            return text
+        best = max(best, text, key=len)
+    return best or f"# {topic}\n\n(compilation failed: empty model reply)"
+
+
+def _complete(article: str) -> bool:
+    """An article is complete when it reached its last section."""
+    return bool(re.search(r"^##\s*Related topics", article, re.M | re.I))
 
 
 def build(limit: int | None = None) -> dict:
